@@ -1,3 +1,37 @@
+Release note for Cyrus SASL XOAUTH2 IdP 1.2.0
+=============================================
+
+[2026.12.4]
+
+Security fix
+* refuse authentication when xoauth2_issuers is not set, since all
+  issuers were trusted
+* refuse authentication when xoauth2_aud is not set, since a JWT
+  without the aud claim was accepted
+* never report success when the verification of a JWT fails
+  unexpectedly
+* do not include the data sent from a client in error messages
+* the client-side plugin no longer replaces and frees the SASL
+  configuration of the whole process
+
+Updated feature
+* xoauth2_aud - tabs can be used as a separator
+* xoauth2_group_user - ignore a definition without scope or issuer
+* client-side xoauth2_user_claim - the option given by the application
+  is used when it is not specified in the configuration file
+* update cJSON to 1.7.19
+
+Bug fix
+* fix segfault when a definition of xoauth2_group_user does not have
+  scope or issuer
+* fix memory leak when the verification of a JWT fails
+* fix use of uninitialized memory in error handling
+* fix the client-side plugin failing to decode a JWT that includes
+  '-' or '_', and reading beyond the end of a JWT
+* fix segfault of the client-side plugin when the user claim is not a
+  string
+* set the proxy environment variables only once at initialization
+
 Release note for Cyrus SASL XOAUTH2 IdP 1.1.0
 =============================================
 
