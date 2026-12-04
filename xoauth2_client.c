@@ -62,9 +62,9 @@
 #include <config.h>
 #endif
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
-#include <pthread.h>
 #include <sasl/saslutil.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,85 +79,90 @@
 #define PATHS_DELIMITER ':'
 #define HIER_DELIMITER '/'
 
-static struct xoauth2_plugin_client_settings xoauth2_client_settings;
-
-static pthread_once_t load_config_initialized = PTHREAD_ONCE_INIT;
-
-static int
-jwt_get_claim_string(const char *token, const char *claim, char **dst)
+/*
+ * get a string claim from the payload of a JWT without verification.
+ * returns the length of the claim value, 0 if the claim is not found,
+ * or -1 if the token is malformed.
+ */
+static int jwt_get_claim_string(const char *token,
+				unsigned token_len,
+				const char *claim,
+				char **dst)
 {
-	char *payload;
-	int len, dlen;
-	int first, second, i;
-	int ret = 0;
-	cJSON *root, *item;
+	const char *first, *second;
+	char *b64 = NULL, *payload = NULL, *value;
+	size_t len, padded, i;
+	int ret = -1;
+	cJSON *root = NULL, *item;
 
 	if (token == NULL || claim == NULL) {
 		return (0);
 	}
 
-	for (first = 0, second = 0, i = 0; i < strlen(token); i++) {
-		if (token[i] == '.') {
-			if (first == 0) {
-				first = i + 1;
-			} else {
-				second = i;
-			}
-		}
+	/* header.payload.signature */
+	first = memchr(token, '.', token_len);
+	if (first == NULL) {
+		return (-1);
 	}
-
-	if (second - first <= 0) {
+	++first;
+	second = memchr(first, '.', token + token_len - first);
+	if (second == NULL) {
 		return (-1);
 	}
 
 	len = second - first;
-	len += len % 4;
-	dlen = b64d_size(len);
-	payload = malloc((dlen + 1) * sizeof(char));
-	memset(payload, 0, dlen + 1);
-
-	len = b64_decode((const unsigned char *)token + first,
-			 len,
-			 (unsigned char *)payload);
-	if (len <= 0) {
-		free(payload);
+	if (len == 0 || len % 4 == 1) {
 		return (-1);
 	}
+	padded = (len + 3) / 4 * 4;
+
+	b64 = malloc(padded + 1);
+	payload = malloc(b64d_size(padded) + 1);
+	if (b64 == NULL || payload == NULL) {
+		goto out;
+	}
+
+	/* base64url to base64 */
+	for (i = 0; i < len; i++) {
+		unsigned char c = first[i];
+
+		if (c == '-') {
+			c = '+';
+		} else if (c == '_') {
+			c = '/';
+		} else if (!isalnum(c)) {
+			goto out;
+		}
+		b64[i] = c;
+	}
+	for (; i < padded; i++) {
+		b64[i] = '=';
+	}
+	b64[padded] = '\0';
+
+	len = b64_decode(
+		(unsigned char *)b64, padded, (unsigned char *)payload);
+	if (len == 0) {
+		goto out;
+	}
+	payload[len] = '\0';
 
 	root = cJSON_Parse(payload);
-	item = cJSON_GetObjectItem(root, claim);
-
-	if (item != NULL) {
-		*dst = strdup(cJSON_GetStringValue(item));
-		ret = strlen(*dst);
+	if (root == NULL) {
+		goto out;
 	}
-
-	free(payload);
+	ret = 0;
+	item = cJSON_GetObjectItemCaseSensitive(root, claim);
+	value = cJSON_GetStringValue(item);
+	if (value != NULL && (value = strdup(value)) != NULL) {
+		*dst = value;
+		ret = strlen(value);
+	}
+out:
 	cJSON_Delete(root);
-
+	free(payload);
+	free(b64);
 	return (ret);
-}
-
-static int
-xoauth2_client_plug_get_options(const sasl_utils_t *utils,
-				struct xoauth2_plugin_client_settings *settings)
-{
-	int err;
-
-	err = utils->getopt(utils->getopt_context,
-			    "XOAUTH2",
-			    "xoauth2_user_claim",
-			    &settings->user_claim,
-			    &settings->user_claim_len);
-	if (err != SASL_OK || !settings->user_claim) {
-		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
-			  "xoauth2_plugin: xoauth2_user_claim is not set"));
-		settings->user_claim = "";
-		settings->user_claim_len = 0;
-	}
-
-	return (SASL_OK);
 }
 
 static int xoauth2_plugin_client_mech_new(UNUSED(void *glob_context),
@@ -313,14 +318,90 @@ static int get_cb_value(const sasl_utils_t *utils,
 	return (err);
 }
 
+#define USER_CLAIM_OPTION "xoauth2_user_claim"
+
 /**
- * @fn load_config(const sasl_utils_t *utils)
+ * @fn read_config(const sasl_utils_t *utils, FILE *fp, const char *filename,
+ *	char **user_claim)
+ * @brief read the xoauth2_user_claim option from a configuration file
+ * @return SASL_OK: success.  *user_claim is NULL if it is not specified
+ * @return SASL_FAIL: failure
+ * @return SASL_NOMEM: no memory
+ */
+static int read_config(const sasl_utils_t *utils,
+		       FILE *fp,
+		       const char *filename,
+		       char **user_claim)
+{
+	char *line = NULL, *p, *key, *value, *end;
+	size_t size = 0;
+	int lineno = 0;
+	int result = SASL_OK;
+
+	while (getline(&line, &size, fp) != -1) {
+		++lineno;
+
+		for (p = line; isspace((unsigned char)*p); p++)
+			;
+		if (*p == '\0' || *p == '#')
+			continue;
+
+		key = p;
+		while (isalnum((unsigned char)*p) || *p == '-' || *p == '_')
+			p++;
+		if (*p != ':') {
+			result = SASL_FAIL;
+			break;
+		}
+		*p++ = '\0';
+
+		while (isspace((unsigned char)*p))
+			p++;
+		value = p;
+		for (end = value + strlen(value);
+		     end > value && isspace((unsigned char)end[-1]);
+		     end--)
+			;
+		*end = '\0';
+		if (*value == '\0') {
+			result = SASL_FAIL;
+			break;
+		}
+
+		/* the first one is effective */
+		if (*user_claim == NULL &&
+		    strcmp(key, USER_CLAIM_OPTION) == 0) {
+			*user_claim = strdup(value);
+			if (*user_claim == NULL) {
+				result = SASL_NOMEM;
+				break;
+			}
+		}
+	}
+	free(line);
+
+	if (result == SASL_FAIL) {
+		SASL_log((utils->conn,
+			  SASL_LOG_ERR,
+			  "xoauth2_plugin: %s: line %d: invalid line",
+			  filename,
+			  lineno));
+	}
+	return (result);
+}
+
+/**
+ * @fn load_config(const sasl_utils_t *utils, char **user_claim)
  * @brief load client-side configuration file
- * @return SASL_OK: success
+ * @return SASL_OK: success.  *user_claim is NULL if it is not specified
  * @return SASL_FAIL: failure
  * @return SASL_CONTINUE: there is no configuration file
+ *
+ * This does not use sasl_config_init(), since it replaces the
+ * configuration of the whole process.
  */
-static int load_config(const sasl_utils_t *utils)
+static int
+load_config(const sasl_utils_t *utils, char **user_claim)
 {
 	int result;
 	const char *path_to_config = NULL;
@@ -329,21 +410,27 @@ static int load_config(const sasl_utils_t *utils)
 	char *service_name = NULL;
 	size_t len;
 	const char *next;
+	FILE *fp;
+
+	*user_claim = NULL;
 
 	result = sasl_getprop(
 		utils->conn, SASL_SERVICE, (const void **)&service_name);
 	if (result != SASL_OK)
-		goto done;
+		return (result);
+	if (service_name == NULL)
+		return (SASL_FAIL);
 
 	result = get_cb_value(utils,
 			      SASL_CB_GETCONFPATH,
 			      (const char **)&path_to_config,
 			      &path_len);
 	if (result != SASL_OK)
-		goto done;
+		return (result);
 	if (path_to_config == NULL)
 		path_to_config = "";
 
+	result = SASL_CONTINUE;
 	next = path_to_config;
 
 	while (next != NULL) {
@@ -356,22 +443,18 @@ static int load_config(const sasl_utils_t *utils)
 			path_len = strlen(path_to_config);
 		}
 
-		len = path_len + 2 + strlen(service_name) + 5 + 1;
+		len = path_len + 1 + strlen(service_name) + 5 + 1;
 		/* XXX - shut out the warning of gcc-13.2: output may be
 		 * truncated */
 		len += 2;
 
-		if (len > PATH_MAX) {
-			result = SASL_FAIL;
-			goto done;
-		}
+		if (len > PATH_MAX)
+			return (SASL_FAIL);
 
 		/* construct the filename for the config file */
-		config_filename = malloc((unsigned)len);
-		if (!config_filename) {
-			result = SASL_NOMEM;
-			goto done;
-		}
+		config_filename = malloc(len);
+		if (!config_filename)
+			return (SASL_NOMEM);
 
 		snprintf(config_filename,
 			 len,
@@ -381,45 +464,66 @@ static int load_config(const sasl_utils_t *utils)
 			 HIER_DELIMITER,
 			 service_name);
 
-		/* returns SASL_CONTINUE if the config file doesn't exist */
-		result = sasl_config_init(config_filename);
-
-		if (result != SASL_CONTINUE) {
-			/* We are done */
+		fp = fopen(config_filename, "r");
+		if (fp != NULL) {
+			/* the first one is effective */
+			result = read_config(
+				utils, fp, config_filename, user_claim);
+			fclose(fp);
+			free(config_filename);
 			break;
 		}
-
-		if (config_filename) {
-			if (access(config_filename, R_OK) != 0 &&
-			    errno != ENOENT) {
-				SASL_log((utils->conn,
-					  SASL_LOG_WARN,
-					  "xoauth2_plugin: cannot read config "
-					  "file %s: %s",
-					  config_filename,
-					  strerror(errno)));
-			}
-
-			free(config_filename);
-			config_filename = NULL;
+		if (errno != ENOENT) {
+			SASL_log((utils->conn,
+				  SASL_LOG_WARN,
+				  "xoauth2_plugin: cannot read config "
+				  "file %s: %s",
+				  config_filename,
+				  strerror(errno)));
 		}
+		free(config_filename);
 
 		path_to_config = next;
 	}
 
-done:
-	if (config_filename)
-		free(config_filename);
-
 	return (result);
 }
 
-static const sasl_utils_t *load_config_utils;
-static int load_config_result = 0;
-
-static void load_config_once()
+/**
+ * @fn get_user_claim_option(const sasl_utils_t *utils, char **user_claim)
+ * @brief get the xoauth2_user_claim option
+ * @return SASL_OK: success.  *user_claim should be freed
+ * @return others: failure
+ */
+static int
+get_user_claim_option(const sasl_utils_t *utils, char **user_claim)
 {
-	load_config_result = load_config(load_config_utils);
+	int err;
+	const char *opt = NULL;
+	unsigned opt_len = 0;
+
+	err = load_config(utils, user_claim);
+	if (err != SASL_OK && err != SASL_CONTINUE)
+		return (err);
+	if (*user_claim != NULL)
+		return (SASL_OK);
+
+	/* not specified in the configuration file */
+	err = utils->getopt(utils->getopt_context,
+			    "XOAUTH2",
+			    USER_CLAIM_OPTION,
+			    &opt,
+			    &opt_len);
+	if (err != SASL_OK || opt == NULL || *opt == '\0') {
+		SASL_log((utils->conn,
+			  SASL_LOG_ERR,
+			  "xoauth2_plugin: " USER_CLAIM_OPTION " is not set"));
+		return (SASL_FAIL);
+	}
+	*user_claim = strdup(opt);
+	if (*user_claim == NULL)
+		return (SASL_NOMEM);
+	return (SASL_OK);
 }
 
 static int xoauth2_plugin_client_mech_step1(void *_context,
@@ -444,8 +548,7 @@ static int xoauth2_plugin_client_mech_step1(void *_context,
 	*clientout = NULL;
 	*clientout_len = 0;
 
-	resp.authid = NULL;
-	resp.authid_len = 0;
+	memset(&resp, 0, sizeof(resp));
 
 	SASL_log((
 		utils->conn, SASL_LOG_DEBUG, "xoauth2_plugin: xoauth2: step1"));
@@ -513,23 +616,12 @@ static int xoauth2_plugin_client_mech_step1(void *_context,
 	if (!authid_wanted && !password_wanted) {
 
 		if (get_from_jwt) {
-			struct xoauth2_plugin_client_settings *settings =
-				&xoauth2_client_settings;
-			load_config_utils = utils;
-			pthread_once(&load_config_initialized,
-				     load_config_once);
-			err = load_config_result;
-			if (err == SASL_OK &&
-			    (err = xoauth2_client_plug_get_options(
-				     utils, settings)) == SASL_OK) {
-				char user_claim[settings->user_claim_len + 1];
+			char *user_claim = NULL;
 
-				strncpy(user_claim,
-					settings->user_claim,
-					settings->user_claim_len);
-				user_claim[settings->user_claim_len] = 0;
-
+			err = get_user_claim_option(utils, &user_claim);
+			if (err == SASL_OK) {
 				if (jwt_get_claim_string(resp.token,
+							 resp.token_len,
 							 user_claim,
 							 &username) > 0) {
 					resp.authid = username;
@@ -542,6 +634,7 @@ static int xoauth2_plugin_client_mech_step1(void *_context,
 						  "from JWT",
 						  user_claim));
 				}
+				free(user_claim);
 			}
 		}
 
@@ -688,9 +781,6 @@ static void xoauth2_plugin_client_mech_dispose(void *_context,
 {
 	struct xoauth2_plugin_client_context *context = _context;
 
-	sasl_config_done();
-	load_config_initialized = PTHREAD_ONCE_INIT;
-
 	if (!context) {
 		return;
 	}
@@ -729,7 +819,6 @@ int xoauth2_client_plug_init(const sasl_utils_t *utils,
 	*pluglist = xoauth2_client_plugins;
 	*plugcount = sizeof(xoauth2_client_plugins) /
 		     sizeof(*xoauth2_client_plugins);
-	load_config_initialized = PTHREAD_ONCE_INIT;
 
 	return (SASL_OK);
 }

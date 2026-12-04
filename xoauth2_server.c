@@ -197,6 +197,11 @@ get_group_user_name(char **argp, char **group, char **authority, char **issuer)
 	return (1);
 }
 
+static const char *errstr(const char *err_msg)
+{
+	return (err_msg != NULL ? err_msg : "unknown error");
+}
+
 static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			    sasl_server_params_t *params,
 			    const char *user,
@@ -204,33 +209,76 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			    sasl_out_params_t *oparams)
 {
 	const sasl_utils_t *utils = params->utils;
-
-	if (settings->proxy != NULL) {
-		if (setenv("http_proxy", settings->proxy, 0) != 0 ||
-		    setenv("https_proxy", settings->proxy, 0) != 0) {
-			SASL_log((utils->conn,
-				  SASL_LOG_ERR,
-				  "xoauth2_plugin: CURLOPT_PROXY=%s",
-				  settings->proxy));
-		}
-	}
-
-	if (settings->no_proxy != NULL) {
-		if (setenv("no_proxy", settings->no_proxy, 0) != 0) {
-			SASL_log((utils->conn,
-				  SASL_LOG_ERR,
-				  "xoauth2_plugin: CURLOPT_NOPROXY=%s",
-				  settings->no_proxy));
-		}
-	}
-
-	SciToken scitoken;
-	char *err_msg;
-	char *scope_claim;
+	SciToken scitoken = NULL;
+	Enforcer enf = NULL;
+	Acl acl;
+	char *err_msg = NULL;
+	char *issuer_ptr = NULL;
+	char *scope_claim = NULL;
+	char *aud = NULL;
+	char *scope = NULL;
+	char *user_claim_setting = NULL;
+	char *group_user_setting = NULL;
+	char **aud_list = NULL;
+	char *user_claim;
+	char *group_user;
+	char *auth;
 	char *value;
 	char *cur;
 	char *iss;
+	int aud_num = 0;
+	int user_ok = 0;
 	int err = SASL_FAIL;
+
+	/*
+	 * fail closed: if no issuer is specified, SciTokens trusts every
+	 * issuer, and if no audience is specified, it accepts a token
+	 * without the "aud" claim.
+	 */
+	if (settings->issuers[0] == NULL) {
+		SASL_log((utils->conn,
+			  SASL_LOG_ERR,
+			  "xoauth2_plugin: xoauth2_issuers is not set, "
+			  "authentication refused"));
+		return (err);
+	}
+
+	aud = strndup(settings->aud, settings->aud_len);
+	scope = strndup(settings->scope, settings->scope_len);
+	user_claim_setting =
+		strndup(settings->user_claim, settings->user_claim_len);
+	group_user_setting =
+		strndup(settings->group_user, settings->group_user_len);
+	if (aud == NULL || scope == NULL || user_claim_setting == NULL ||
+	    group_user_setting == NULL) {
+		err = SASL_NOMEM;
+		goto out;
+	}
+
+	/* the number of audiences is at most (strlen(aud) + 1) / 2 */
+	aud_list = calloc(strlen(aud) / 2 + 2, sizeof(*aud_list));
+	if (aud_list == NULL) {
+		err = SASL_NOMEM;
+		goto out;
+	}
+	for (cur = aud;;) {
+		cur += strspn(cur, DELIMITER);
+		if (*cur == '\0')
+			break;
+		aud_list[aud_num++] = cur;
+		cur += strcspn(cur, DELIMITER);
+		if (*cur == '\0')
+			break;
+		*cur++ = '\0';
+	}
+	aud_list[aud_num] = NULL;
+	if (aud_num == 0) {
+		SASL_log((utils->conn,
+			  SASL_LOG_ERR,
+			  "xoauth2_plugin: xoauth2_aud is not set, "
+			  "authentication refused"));
+		goto out;
+	}
 
 	if (scitoken_deserialize(token,
 				 &scitoken,
@@ -239,62 +287,20 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 		SASL_log((utils->conn,
 			  SASL_LOG_ERR,
 			  "xoauth2_plugin: introspect_token: %s",
-			  err_msg));
-		free(err_msg);
-		return (err);
+			  errstr(err_msg)));
+		scitoken = NULL;
+		goto out;
 	}
 
-	char *issuer_ptr = NULL;
 	if (scitoken_get_claim_string(scitoken, "iss", &issuer_ptr, &err_msg)) {
 		SASL_log((utils->conn,
 			  SASL_LOG_ERR,
 			  "xoauth2_plugin: introspect_token, Failed to get "
 			  "issuer claim: %s",
-			  err_msg));
-		free(err_msg);
-		scitoken_destroy(scitoken);
-		return (0);
+			  errstr(err_msg)));
+		issuer_ptr = NULL;
+		goto out;
 	}
-	/* Preparing for enforcer test */
-	char aud[settings->aud_len + 1];
-	strncpy(aud, settings->aud, settings->aud_len);
-	aud[settings->aud_len] = 0;
-
-	int aud_num = 0;
-	int i = 0;
-	int not_count = 1;
-	int aud_len = strlen(aud);
-
-	for (i = 0; i < aud_len; i++) {
-		if (aud[i] != ' ') {
-			if (not_count) {
-				aud_num++;
-				not_count = 0;
-			}
-		} else {
-			aud[i] = 0;
-			not_count = 1;
-		}
-	}
-
-	Enforcer enf;
-	char **aud_list = (char **)malloc(sizeof(char *) * (aud_num + 1));
-	int pos = 0;
-	int not_set = 1;
-
-	memset(aud_list, 0, aud_num + 1);
-
-	for (i = 0; i < aud_len; i++) {
-		if (aud[i] != 0) {
-			if (not_set) {
-				aud_list[pos++] = &aud[i];
-				not_set = 0;
-			}
-		} else {
-			not_set = 1;
-		}
-	}
-	aud_list[aud_num] = NULL;
 
 	if (!(enf = enforcer_create(
 		      issuer_ptr, (const char **)aud_list, &err_msg))) {
@@ -302,30 +308,22 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			  SASL_LOG_ERR,
 			  "xoauth2_plugin: introspect_token, Failed to create "
 			  "enforcer: %s",
-			  aud));
-		SASL_log((utils->conn, SASL_LOG_ERR, "%s", err_msg));
-		free(err_msg);
-		scitoken_destroy(scitoken);
-		free(issuer_ptr);
-		free(aud_list);
-		return (0);
+			  errstr(err_msg)));
+		goto out;
 	}
-	free(aud_list);
 
-	Acl acl;
-    acl.authz = "";
-    acl.resource = "";
+	acl.authz = "";
+	acl.resource = "";
 
 	/* the "aud" inspection, here */
 	/* the "scope" inspection, elesewhere */
-    if (enforcer_test(enf, scitoken, &acl, &err_msg)) {
-		SASL_log((utils->conn, SASL_LOG_ERR, "%s", err_msg));
-		free(err_msg);
-		scitoken_destroy(scitoken);
-		free(issuer_ptr);
-		return (err);
-    }
-	enforcer_destroy(enf);
+	if (enforcer_test(enf, scitoken, &acl, &err_msg)) {
+		SASL_log((utils->conn,
+			  SASL_LOG_ERR,
+			  "xoauth2_plugin: introspect_token: %s",
+			  errstr(err_msg)));
+		goto out;
+	}
 
 	if (scitoken_get_claim_string(
 		    scitoken, "scope", &scope_claim, &err_msg)) {
@@ -333,36 +331,17 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			  SASL_LOG_ERR,
 			  "xoauth2_plugin: introspect_token, Failed to get "
 			  "scope"));
-		free(err_msg);
-		free(scope_claim);
-		free(issuer_ptr);
-		scitoken_destroy(scitoken);
-		return (err);
+		scope_claim = NULL;
+		goto out;
 	}
-
-	char scope[settings->scope_len + 1];
-	strncpy(scope, settings->scope, settings->scope_len);
-	scope[settings->scope_len] = 0;
 
 	if (!has_str(scope_claim, scope)) {
 		SASL_log((utils->conn,
 			  SASL_LOG_ERR,
 			  "xoauth2_plugin: invalid scope"));
-		free(scope_claim);
-		free(issuer_ptr);
-		scitoken_destroy(scitoken);
-		return (err);
+		goto out;
 	}
 
-	int user_ok = 0;
-
-	char user_claim_setting[settings->user_claim_len + 1];
-	strncpy(user_claim_setting,
-		settings->user_claim,
-		settings->user_claim_len);
-	user_claim_setting[settings->user_claim_len] = 0;
-
-	char *user_claim;
 	cur = user_claim_setting;
 
 	while (get_user_claim(&cur, &user_claim, &iss)) {
@@ -376,8 +355,9 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 				  "xoauth2_plugin: introspect_token, Failed to "
 				  "get user claim[%s] %s",
 				  user_claim,
-				  err_msg));
+				  errstr(err_msg)));
 			free(err_msg);
+			err_msg = NULL;
 			continue;
 		}
 
@@ -396,31 +376,26 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 		break;
 	}
 
-    if (!user_ok) {
+	if (!user_ok) {
 		/* check group user */
-		char group_user_setting[settings->group_user_len + 1];
-		strncpy(group_user_setting,
-			settings->group_user,
-			settings->group_user_len);
-		group_user_setting[settings->group_user_len] = 0;
-
-		char *group_user;
-		char *auth;
 		cur = group_user_setting;
 
 		while (get_group_user_name(&cur, &group_user, &auth, &iss)) {
-			if (*iss == 0 || *auth == 0) {
+			if (auth == NULL || iss == NULL ||
+			    *auth == '\0' || *iss == '\0') {
 				SASL_log((utils->conn, SASL_LOG_WARN,
-				  "xoauth2_plugin: introspect_token,"
+				  "xoauth2_plugin: introspect_token, "
+				  "xoauth2_group_user requires "
+				  "group_user_name|scope|issuer, "
 				  "use wildcards, not empty strings"));
 				continue;
 			}
 
 			if (!wildcard_match(issuer_ptr, strlen(issuer_ptr),
-							iss, strlen(iss))
-				|| !has_str(scope_claim, auth)) {
+					    iss, strlen(iss)) ||
+			    !has_str(scope_claim, auth)) {
 				SASL_log((utils->conn, SASL_LOG_DEBUG,
-				  "xoauth2_plugin: introspect_token,"
+				  "xoauth2_plugin: introspect_token, "
 				  "not match the group user conditions"));
 				continue;
 			}
@@ -438,13 +413,21 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 		}
 	}
 
-	free(issuer_ptr);
-	free(scope_claim);
-
 	if (user_ok)
 		err = SASL_OK;
-
-	scitoken_destroy(scitoken);
+out:
+	free(err_msg);
+	free(issuer_ptr);
+	free(scope_claim);
+	if (enf != NULL)
+		enforcer_destroy(enf);
+	if (scitoken != NULL)
+		scitoken_destroy(scitoken);
+	free(aud_list);
+	free(aud);
+	free(scope);
+	free(user_claim_setting);
+	free(group_user_setting);
 	return (err);
 }
 
@@ -620,6 +603,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 	struct xoauth2_plugin_auth_response resp;
 	int token_is_valid = 0;
 
+	memset(&resp, 0, sizeof(resp));
 	*serverout = NULL;
 	*serverout_len = 0;
 
@@ -655,8 +639,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 			SASL_seterror((utils->conn,
 				       0,
 				       "Failed to parse authentication "
-				       "information user: <%s>",
-				       resp.buf));
+				       "information user"));
 			err = SASL_BADPROT;
 			goto out;
 		}
@@ -668,8 +651,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 				SASL_seterror((utils->conn,
 					       0,
 					       "Failed to parse authentication "
-					       "information authid: <%s>",
-					       resp.buf));
+					       "information authid"));
 				err = SASL_BADPROT;
 				goto out;
 			}
@@ -686,8 +668,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 			SASL_seterror((utils->conn,
 				       0,
 				       "Failed to parse authentication "
-				       "information auth: <%s>",
-				       resp.buf));
+				       "information auth"));
 			err = SASL_BADPROT;
 			goto out;
 		}
@@ -700,8 +681,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 				SASL_seterror((utils->conn,
 					       0,
 					       "Failed to parse authentication "
-					       "information token_type/1: <%s>",
-					       resp.buf));
+					       "information token_type/1"));
 				err = SASL_BADPROT;
 				goto out;
 			}
@@ -717,8 +697,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 			SASL_seterror((utils->conn,
 				       0,
 				       "Failed to parse authentication "
-				       "information token_type/2: <%s>",
-				       resp.buf));
+				       "information token_type/2"));
 			err = SASL_BADPROT;
 			goto out;
 		}
@@ -726,8 +705,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 			SASL_seterror((utils->conn,
 				       0,
 				       "Failed to parse authentication "
-				       "information token_type/3: <%s>",
-				       resp.buf));
+				       "information token_type/3"));
 			err = SASL_BADPROT;
 			goto out;
 		}
@@ -738,8 +716,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 				SASL_seterror((utils->conn,
 					       0,
 					       "Failed to parse authentication "
-					       "information token_type/4: <%s>",
-					       resp.buf));
+					       "information token_type/4"));
 				err = SASL_BADPROT;
 				goto out;
 			}
@@ -757,8 +734,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 				SASL_seterror((utils->conn,
 					       0,
 					       "Failed to parse authentication "
-					       "information token_type/5: <%s>",
-					       resp.buf));
+					       "information token_type/5"));
 				err = SASL_BADPROT;
 				goto out;
 			}
@@ -778,8 +754,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 		err = SASL_BADPROT;
 		SASL_seterror((utils->conn,
 			       0,
-			       "unsupported token type: %s",
-			       resp.token_type));
+			       "unsupported token type"));
 		goto out;
 	}
 
@@ -939,8 +914,9 @@ xoauth2_server_plug_get_options(const sasl_utils_t *utils,
 			    &settings->aud_len);
 	if (err != SASL_OK || !settings->aud) {
 		SASL_log((utils->conn,
-			  SASL_LOG_NOTE,
-			  "xoauth2_plugin: xoauth2_aud is not set"));
+			  SASL_LOG_WARN,
+			  "xoauth2_plugin: xoauth2_aud is not set, "
+			  "authentication will be refused"));
 		settings->aud = "";
 		settings->aud_len = 0;
 	}
@@ -981,8 +957,9 @@ xoauth2_server_plug_get_options(const sasl_utils_t *utils,
 			    &issuers_len);
 	if (err != SASL_OK || issuers == NULL) {
 		SASL_log((utils->conn,
-			  SASL_LOG_NOTE,
-			  "xoauth2_plugin: xoauth2_issuers is not set"));
+			  SASL_LOG_WARN,
+			  "xoauth2_plugin: xoauth2_issuers is not set, "
+			  "authentication will be refused"));
 	} else {
 		char *iss;
 		int num = 0;
@@ -1017,6 +994,26 @@ xoauth2_server_plug_get_options(const sasl_utils_t *utils,
 			    &settings->no_proxy,
 			    &settings->no_proxy_len);
 	/* it's ok that "no_proxy" is not defined */
+
+	/*
+	 * set the environment variables here, since setenv() is not
+	 * thread-safe.  SciTokens (libcurl) refers to them.
+	 */
+	if (settings->proxy != NULL) {
+		if (setenv("http_proxy", settings->proxy, 0) != 0 ||
+		    setenv("https_proxy", settings->proxy, 0) != 0) {
+			SASL_log((utils->conn,
+				  SASL_LOG_ERR,
+				  "xoauth2_plugin: failed to set proxy"));
+		}
+	}
+	if (settings->no_proxy != NULL) {
+		if (setenv("no_proxy", settings->no_proxy, 0) != 0) {
+			SASL_log((utils->conn,
+				  SASL_LOG_ERR,
+				  "xoauth2_plugin: failed to set no_proxy"));
+		}
+	}
 
 	return (SASL_OK);
 }

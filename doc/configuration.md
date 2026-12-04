@@ -9,6 +9,13 @@ This plugin performs username verification based on the username
 sent from the client.
 The valid username is determined by the JWT and the configuration file.
 
+On the server side, `xoauth2_scope`, `xoauth2_aud`, `xoauth2_issuers`,
+and either `xoauth2_user_claim` or `xoauth2_group_user` are required.
+If one of them is not set, every authentication is refused.
+
+The XOAUTH2 mechanism sends the JWT as it is.
+Use it only over an encrypted connection such as TLS.
+
 ## mech_list
 
 Whitespace separated list of mechanisms to allow (e.g. `plain` and `otp`).
@@ -39,6 +46,9 @@ Whitespace separated list of the JWT aud claim to allow.
 If one of the listed items matches the JWT aud claim,
 it is permitted. Wildcards cannot be used in items.
 
+This option is required. If it is not set, every authentication is
+refused, since a JWT without the aud claim would be accepted otherwise.
+
 example:
 
 ```properties
@@ -50,6 +60,9 @@ xoauth2_aud: aud1 aud2
 Whitespace separated list of the JWT iss claim to allow.
 If one of the listed items matches the JWT iss claim,
 it is permitted. Wildcards cannot be used in items.
+
+This option is required. If it is not set, every authentication is
+refused, since all issuers would be trusted otherwise.
 
 example:
 
@@ -85,6 +98,11 @@ this plugin will retrieve the value of the claim specified in the `xoauth2_user_
 
 At this time, this is the only option available for client-side plugin.
 
+This plugin reads this option from `{service_name}.conf` in the SASL
+configuration path by itself, where `service_name` is the service name
+of the client. If the file does not exist or this option is not
+specified in the file, the option given by the application is used.
+
 example:
 
 ```properties
@@ -104,7 +122,7 @@ as shown below.
 `group_user_name|scope|issuer`
 
 Wildcards can be used in the scope and the issuer definition.
-These cannot be omitted.
+These cannot be omitted. A definition without them is ignored.
 Multiple definitions can be specified separated by whitespaces.
 
 example:
