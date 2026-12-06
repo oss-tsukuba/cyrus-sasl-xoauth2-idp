@@ -231,6 +231,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 	int aud_num = 0;
 	int user_ok = 0;
 	int different_user = 0;
+	int different_group_user = 0;
 	int err = SASL_FAIL;
 
 	/*
@@ -288,7 +289,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 				 (const char *const *)settings->issuers,
 				 &err_msg)) {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: introspect_token: %s",
 			  errstr(err_msg)));
 		scitoken = NULL;
@@ -297,7 +298,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 
 	if (scitoken_get_claim_string(scitoken, "iss", &issuer_ptr, &err_msg)) {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: introspect_token, Failed to get "
 			  "issuer claim: %s",
 			  errstr(err_msg)));
@@ -322,7 +323,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 	/* the "scope" inspection, elesewhere */
 	if (enforcer_test(enf, scitoken, &acl, &err_msg)) {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: introspect_token: %s",
 			  errstr(err_msg)));
 		goto out;
@@ -331,7 +332,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 	if (scitoken_get_claim_string(
 		    scitoken, "scope", &scope_claim, &err_msg)) {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: introspect_token, Failed to get "
 			  "scope"));
 		scope_claim = NULL;
@@ -340,7 +341,7 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 
 	if (!has_str(scope_claim, scope)) {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: invalid scope"));
 		goto out;
 	}
@@ -353,8 +354,9 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 
 		if (scitoken_get_claim_string(
 			    scitoken, user_claim, &value, &err_msg)) {
+			/* may be a group user, logged later if not */
 			SASL_log((utils->conn,
-				  SASL_LOG_ERR,
+				  SASL_LOG_DEBUG,
 				  "xoauth2_plugin: introspect_token, Failed to "
 				  "get user claim[%s] %s",
 				  user_claim,
@@ -406,10 +408,8 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			}
 
 			if (strcmp(group_user, user) != 0) {
-				SASL_log((utils->conn,
-					  SASL_LOG_ERR,
-					  "xoauth2_plugin: introspect_token, "
-					  "different group user's token"));
+				/* another definition may match */
+				different_group_user = 1;
 				continue;
 			}
 
@@ -436,11 +436,15 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 				  token_user_claim : "(unknown)",
 				  token_user != NULL ? token_user : "(unknown)",
 				  issuer_ptr));
-		} else if (different_user) {
+		} else {
 			SASL_log((utils->conn,
-				  SASL_LOG_ERR,
-				  "xoauth2_plugin: introspect_token, different "
-				  "user's token"));
+				  SASL_LOG_FAIL,
+				  "xoauth2_plugin: introspect_token, %s",
+				  different_user ? "different user's token" :
+				  different_group_user ?
+				  "different group user's token" :
+				  "no user claim in the token, and no group "
+				  "user matches"));
 		}
 	}
 
@@ -807,7 +811,7 @@ static int xoauth2_plugin_server_mech_step1(void *_context,
 		}
 	} else {
 		SASL_log((utils->conn,
-			  SASL_LOG_ERR,
+			  SASL_LOG_FAIL,
 			  "xoauth2_plugin: failed to canonify user and get "
 			  "auxprops for user %s",
 			  resp.authid));
