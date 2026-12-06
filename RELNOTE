@@ -3,6 +3,12 @@ Release note for Cyrus SASL XOAUTH2 IdP 1.2.0
 
 [2026.12.4]
 
+Update note
+* xoauth2_issuers and xoauth2_aud are required on the server side.
+  If either of them is not set, every authentication is refused.  Set
+  them in the SASL configuration file of the server (e.g. gfarm.conf
+  in the SASL plugin directory) before updating
+
 Security fix
 * refuse authentication when xoauth2_issuers is not set, since all
   issuers were trusted
