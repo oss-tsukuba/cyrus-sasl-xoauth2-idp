@@ -226,8 +226,11 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 	char *value;
 	char *cur;
 	char *iss;
+	char *token_user = NULL;		/* the user of the token */
+	const char *token_user_claim = NULL;	/* the claim of token_user */
 	int aud_num = 0;
 	int user_ok = 0;
+	int different_user = 0;
 	int err = SASL_FAIL;
 
 	/*
@@ -362,11 +365,13 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 		}
 
 		if (strcmp(value, user) != 0) {
-			SASL_log((utils->conn,
-				  SASL_LOG_ERR,
-				  "xoauth2_plugin: introspect_token, different "
-				  "user's token"));
-			free(value);
+			/* may be a group user, logged later if not */
+			different_user = 1;
+			if (token_user == NULL) {
+				token_user = value;
+				token_user_claim = user_claim;
+			} else
+				free(value);
 			continue;
 		}
 
@@ -411,11 +416,38 @@ static int introspect_token(struct xoauth2_plugin_server_settings *settings,
 			user_ok = 1;
 			break;
 		}
+		if (user_ok) {
+			/* which user of the token uses the group user */
+			if (token_user == NULL) {
+				free(err_msg);
+				err_msg = NULL;
+				if (scitoken_get_claim_string(scitoken, "sub",
+				    &token_user, &err_msg) == 0)
+					token_user_claim = "sub";
+				else
+					token_user = NULL;
+			}
+			SASL_log((utils->conn,
+				  SASL_LOG_NOTE,
+				  "xoauth2_plugin: group user %s is used by "
+				  "%s=%s, issuer %s",
+				  user,
+				  token_user_claim != NULL ?
+				  token_user_claim : "(unknown)",
+				  token_user != NULL ? token_user : "(unknown)",
+				  issuer_ptr));
+		} else if (different_user) {
+			SASL_log((utils->conn,
+				  SASL_LOG_ERR,
+				  "xoauth2_plugin: introspect_token, different "
+				  "user's token"));
+		}
 	}
 
 	if (user_ok)
 		err = SASL_OK;
 out:
+	free(token_user);
 	free(err_msg);
 	free(issuer_ptr);
 	free(scope_claim);
@@ -940,9 +972,7 @@ xoauth2_server_plug_get_options(const sasl_utils_t *utils,
 			    &settings->group_user,
 			    &settings->group_user_len);
 	if (err != SASL_OK || !settings->group_user) {
-		SASL_log((utils->conn,
-			  SASL_LOG_NOTE,
-			  "xoauth2_plugin: xoauth2_group_user is not set"));
+		/* optional, xoauth2_user_claim may be used instead */
 		settings->group_user = "";
 		settings->group_user_len = 0;
 	}

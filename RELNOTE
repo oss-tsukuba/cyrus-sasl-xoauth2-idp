@@ -23,6 +23,9 @@ Security fix
 Updated feature
 * xoauth2_aud - tabs can be used as a separator
 * xoauth2_group_user - ignore a definition without scope or issuer
+* xoauth2_group_user - log which user of the JWT uses the group user
+  (the claim of xoauth2_user_claim, or "sub"), and do not log that it
+  is not set, since it is optional
 * client-side xoauth2_user_claim - the option given by the application
   is used when it is not specified in the configuration file
 * update cJSON to 1.7.19

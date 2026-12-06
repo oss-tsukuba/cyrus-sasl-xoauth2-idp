@@ -125,6 +125,11 @@ Wildcards can be used in the scope and the issuer definition.
 These cannot be omitted. A definition without them is ignored.
 Multiple definitions can be specified separated by whitespaces.
 
+When a group username is used, the user of the JWT is logged with the
+claim of `xoauth2_user_claim` for the issuer (or `sub`, if it is not
+available) at the NOTE level, e.g.
+`xoauth2_plugin: group user web is used by hpci.id=user1, issuer https://keycloak.example.org:8443/auth/realms/yyyy`.
+
 example:
 
 ```properties
