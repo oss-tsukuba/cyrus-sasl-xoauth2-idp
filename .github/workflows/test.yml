@@ -1,0 +1,56 @@
+name: test
+
+on:
+  push:
+    branches:
+      - feature/keycloak
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: make check (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - debian:trixie
+          - almalinux:9
+          - almalinux:8
+    steps:
+      - name: Install packages (Debian, Ubuntu)
+        if: startsWith(matrix.image, 'debian') || startsWith(matrix.image, 'ubuntu')
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y build-essential autoconf automake libtool \
+            pkgconf libsasl2-dev libscitokens-dev libsasl2-modules-db \
+            openssl valgrind
+
+      - name: Install packages (AlmaLinux)
+        if: startsWith(matrix.image, 'almalinux')
+        run: |
+          dnf -y install epel-release
+          dnf -y install gcc make autoconf automake libtool diffutils file \
+            openssl valgrind cyrus-sasl-devel scitokens-cpp-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          ./autogen.sh
+          ./configure CFLAGS="-g -O2 -Wall"
+          make
+
+      - name: Test
+        run: make check
+
+      - name: Test with valgrind
+        run: make check TEST_VALGRIND=1
