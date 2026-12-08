@@ -1,3 +1,20 @@
+Release note for Cyrus SASL XOAUTH2 IdP 1.2.1
+=============================================
+
+[TBD]
+
+Updated feature
+* add tests.  "make check" tests the server-side and client-side
+  plugins without accessing any issuer
+
+Bug fix
+* fix log messages being cut off after the first string argument with
+  Cyrus SASL 2.1.27 including the fix of CVE-2019-19906, e.g. on RHEL
+  8 and 9.  For example, the user of the JWT that uses a group user
+  was not logged
+* fix "make distcheck" failing due to header files missing in the
+  distribution
+
 Release note for Cyrus SASL XOAUTH2 IdP 1.2.0
 =============================================
 
