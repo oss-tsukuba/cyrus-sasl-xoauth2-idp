@@ -1,4 +1,6 @@
-EXTRA_DIST = README.md RELNOTE COPYING doc/configuration.md
+EXTRA_DIST = README.md RELNOTE COPYING doc/configuration.md \
+	tests/test.sh tests/mktoken.c tests/setjwks.c \
+	tests/sasl-server.c tests/sasl-client.c
 ACLOCAL_AMFLAGS = -I m4
 CYRYS_SASL_PREFIX = @CYRUS_SASL_PREFIX@
 CYRYS_SASL_CPPFLAGS = @CYRUS_SASL_CPPFLAGS@
@@ -12,3 +14,8 @@ libxoauth2_la_SOURCES = xoauth2_str.c xoauth2_init.c xoauth2_server.c xoauth2_cl
 	xoauth2_plugin.h base64.h cJSON.h
 
 LIBS = -lSciTokens
+
+check-local: libxoauth2.la
+	srcdir="$(srcdir)" builddir="$(abs_builddir)" CC="$(CC)" \
+	CPPFLAGS="$(CYRUS_SASL_CPPFLAGS) $(CPPFLAGS)" CFLAGS="$(CFLAGS)" \
+	LDFLAGS="$(LDFLAGS)" $(SHELL) $(srcdir)/tests/test.sh

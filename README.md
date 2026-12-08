@@ -31,6 +31,15 @@ make
 sudo make install
 ```
 
+## Test
+
+```
+make check
+```
+
+This requires the `openssl` command. JWTs for the tests are created by SciTokens, and no issuer is accessed.
+`make check TEST_VALGRIND=1` runs the tests with valgrind.
+
 ## Configuration
 
 sasl_plugin_dir=$(pkg-config --variable=libdir libsasl2)/sasl2
