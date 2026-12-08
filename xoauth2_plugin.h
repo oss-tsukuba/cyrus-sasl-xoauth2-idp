@@ -90,6 +90,11 @@ int xoauth2_plugin_str_append(const sasl_utils_t *utils,
 			      unsigned vlen);
 void xoauth2_plugin_str_free(const sasl_utils_t *utils,
 			     struct xoauth2_plugin_str *s);
+void xoauth2_plugin_log(const sasl_utils_t *utils,
+			sasl_conn_t *conn,
+			int level,
+			const char *format,
+			...) __attribute__((format(printf, 4, 5)));
 
 int xoauth2_server_plug_init(const sasl_utils_t *utils,
 			     int maxversion,
@@ -103,7 +108,14 @@ int xoauth2_client_plug_init(const sasl_utils_t *utils,
 			     sasl_client_plug_t **pluglist,
 			     int *plugcount);
 
-#define SASL_log(args) (utils->log args)
+/*
+ * SASL_log((utils->conn, level, format, ...)) formats the message by
+ * itself, since the log function of Cyrus SASL 2.1.27 with the fix of
+ * CVE-2019-19906 (e.g. RHEL 8 and 9) drops the message after the
+ * first %s.
+ */
+#define XOAUTH2_PLUGIN_LOG_ARGS(...) (utils, __VA_ARGS__)
+#define SASL_log(args) (xoauth2_plugin_log XOAUTH2_PLUGIN_LOG_ARGS args)
 #define SASL_seterror(args) (utils->seterror args)
 #define SASL_malloc(size) (utils->malloc(size))
 #define SASL_free(p) (utils->free(p))

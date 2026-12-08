@@ -22,6 +22,7 @@
 #include <config.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -104,4 +105,20 @@ void xoauth2_plugin_str_free(const sasl_utils_t *utils,
 		s->buf = (char *)empty_string;
 		s->len = s->size = 0;
 	}
+}
+
+void xoauth2_plugin_log(const sasl_utils_t *utils,
+			sasl_conn_t *conn,
+			int level,
+			const char *format,
+			...)
+{
+	char buf[2048];
+	va_list ap;
+
+	va_start(ap, format);
+	vsnprintf(buf, sizeof(buf), format, ap);
+	va_end(ap);
+
+	utils->log(conn, level, "%s", buf);
 }
