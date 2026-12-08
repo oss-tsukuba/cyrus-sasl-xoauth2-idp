@@ -41,7 +41,7 @@ jobs:
           dnf -y install gcc make autoconf automake libtool diffutils file \
             openssl valgrind cyrus-sasl-devel scitokens-cpp-devel
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build
         run: |
