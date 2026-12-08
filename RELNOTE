@@ -6,6 +6,8 @@ Release note for Cyrus SASL XOAUTH2 IdP 1.2.1
 Updated feature
 * add tests.  "make check" tests the server-side and client-side
   plugins without accessing any issuer
+* add the Debian packaging.  The package name is
+  libsasl2-modules-xoauth2-idp
 
 Bug fix
 * fix log messages being cut off after the first string argument with

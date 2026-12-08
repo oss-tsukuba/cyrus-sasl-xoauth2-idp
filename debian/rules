@@ -1,0 +1,18 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+# SASL plugins are loaded by dlopen(); *.la and *.a are not required
+execute_after_dh_auto_install:
+	find debian/libsasl2-modules-xoauth2-idp -name '*.la' -delete
+	find debian/libsasl2-modules-xoauth2-idp -name '*.a' -delete
+
+override_dh_installchangelogs:
+	dh_installchangelogs RELNOTE
+
+# this is a plugin, not a shared library to be linked
+override_dh_makeshlibs:
+	dh_makeshlibs --no-scripts -X/sasl2/

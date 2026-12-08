@@ -26,3 +26,9 @@ missing
 *.o
 *.so
 stamp-h1
+debian/.debhelper
+debian/libsasl2-modules-xoauth2-idp
+debian/debhelper-build-stamp
+debian/files
+debian/*.substvars
+debian/*.debhelper.log

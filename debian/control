@@ -1,0 +1,27 @@
+Source: cyrus-sasl-xoauth2-idp
+Section: libs
+Priority: optional
+Maintainer: Osamu Tatebe <tatebe@cs.tsukuba.ac.jp>
+Build-Depends: debhelper-compat (= 13),
+               pkgconf | pkg-config,
+               libsasl2-dev,
+               libscitokens-dev,
+               libsasl2-modules-db <!nocheck>,
+               openssl <!nocheck>
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+Homepage: https://github.com/oss-tsukuba/cyrus-sasl-xoauth2-idp
+Vcs-Git: https://github.com/oss-tsukuba/cyrus-sasl-xoauth2-idp.git -b feature/keycloak
+Vcs-Browser: https://github.com/oss-tsukuba/cyrus-sasl-xoauth2-idp
+
+Package: libsasl2-modules-xoauth2-idp
+Architecture: any
+Multi-Arch: same
+Depends: libsasl2-2, ${shlibs:Depends}, ${misc:Depends}
+Description: Cyrus SASL XOAUTH2 plugin verifying JWT by the issuer's public key
+ This is a plugin of the XOAUTH2 mechanism for Cyrus SASL.
+ .
+ The server-side plugin verifies a JWT by the public key of the issuer
+ using SciTokens, and checks the issuer, the audience, the scope and
+ the user of the JWT.  The client-side plugin gets a username from the
+ JWT if an application does not specify it.
