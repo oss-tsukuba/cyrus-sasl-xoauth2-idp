@@ -64,6 +64,10 @@ it is permitted. Wildcards cannot be used in items.
 This option is required. If it is not set, every authentication is
 refused, since all issuers would be trusted otherwise.
 
+An item should be exactly the same as the JWT iss claim, including
+a trailing slash. For example, the iss claim of authentik ends with
+a slash.
+
 example:
 
 ```properties
@@ -155,4 +159,75 @@ example:
 
 ```properties
 no_proxy: localhost,127.0.0.1
+```
+
+## Requirements for the JWT
+
+The server-side plugin verifies a JWT using
+[SciTokens](https://github.com/scitokens/scitokens-cpp).
+A JWT should satisfy the following conditions.
+
+- It is signed by a key of the issuer. The public keys are retrieved
+  from the `jwks_uri` of the issuer's metadata, which is
+  `{iss}/.well-known/openid-configuration`. If it is not available,
+  the metadata of RFC 8414 is used, which is
+  `https://{host}/.well-known/oauth-authorization-server{path}` when
+  the iss claim is `https://{host}{path}`. These should be HTTPS.
+- It has the `iss`, `aud`, `scope` and `exp` claims. The `scope` claim
+  is a space-separated string.
+- It has the `ver` claim whose value is `scitokens:2.0`. Otherwise,
+  SciTokens considers it as a SciTokens 1.0 token, and refuses it when
+  it has a claim that SciTokens does not know such as `azp` and `acr`,
+  with the message `'azp' claim verification is mandatory`.
+  Since most identity providers do not include the `ver` claim by
+  default, add it as described below.
+
+Note that SciTokens accepts the aud claim `ANY` in a SciTokens 2.0
+token regardless of `xoauth2_aud`. Do not issue such a JWT unless it
+is intended.
+
+## Settings of identity providers
+
+### Keycloak
+
+Add a client scope including a mapper of the "Hardcoded claim" type as
+follows, and add it to the client as a default client scope.
+
+| Item | Value |
+|---|---|
+| Token Claim Name | `ver` |
+| Claim value | `scitokens:2.0` |
+| Claim JSON Type | String |
+| Add to access token | On |
+
+### authentik
+
+authentik 2025.10 or later is required, since earlier versions do not
+provide the metadata of RFC 8414 (the iss claim of authentik ends with
+a slash, and `{iss}/.well-known/openid-configuration` is not
+available), or do not include the `scope` claim in a JWT.
+The following settings were confirmed with authentik 2026.11.
+
+1. Create a scope mapping (Customization > Property Mappings >
+   Scope Mapping) as follows.
+
+   | Item | Value |
+   |---|---|
+   | Scope name | `scitokens` |
+   | Expression | `return {"ver": "scitokens:2.0"}` |
+
+2. Add the scope mapping to the scopes of the OAuth2/OpenID provider,
+   and specify a signing key for the provider.
+3. Request the `scitokens` scope when a client obtains a JWT.
+
+The iss claim is `https://{host}/application/o/{application slug}/`,
+and the aud claim is the client ID of the provider.
+
+example:
+
+```properties
+xoauth2_issuers: https://authentik.example.org/application/o/gfarm/
+xoauth2_aud: client-id-of-the-provider
+xoauth2_scope: openid
+xoauth2_user_claim: preferred_username
 ```
