@@ -31,6 +31,22 @@ make
 sudo make install
 ```
 
+### Debian package
+
+```
+sudo apt install build-essential debhelper pkgconf libsasl2-dev libscitokens-dev libsasl2-modules-db openssl
+dpkg-buildpackage -us -uc -b
+sudo apt install ../libsasl2-modules-xoauth2-idp_*.deb
+```
+
+### RPM package
+
+```
+rpmbuild -ba cyrus-sasl-xoauth2-idp.spec
+```
+
+This requires `cyrus-sasl-xoauth2-idp-<version>.tar.gz` in the SOURCES directory.
+
 ## Test
 
 ```
